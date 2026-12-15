@@ -12,35 +12,63 @@ pub fn gaussian(image: &Image, sigma: f32, tile: bool) -> Image {
     const BOX_BLUR_MIN_SIGMA_PIXELS: f32 = 3.0;
     const KERNEL_RADIUS_SIGMAS: f32 = 3.0;
 
-    if sigma.is_nan() || sigma <= MIN_SIGMA_PIXELS || !sigma.is_finite() {
+    if sigma.is_nan() || sigma <= MIN_SIGMA_PIXELS {
         return image.clone();
     }
 
-    let sigma = sigma.min(image.width().max(image.height()) as f32);
-    if sigma < BOX_BLUR_MIN_SIGMA_PIXELS {
-        let radius = (sigma * KERNEL_RADIUS_SIGMAS).ceil() as i64;
-        let kernel: Vec<f32> = (-radius..=radius).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
-        let kernel_sum: f32 = kernel.iter().sum();
-        let kernel: Vec<f32> = kernel.iter().map(|v| v / kernel_sum).collect();
-        let pass = |src: &Image, horizontal: bool| convolve_1d(src, &kernel, radius, horizontal, tile);
-        return pass(&pass(image, true), false);
+    // Cap each axis to its own length, so +infinity (and any sigma past the
+    // image) blurs with the width horizontally and the height vertically
+    // instead of running far past the shorter side.
+    let sigma_x = sigma.min(image.width() as f32);
+    let sigma_y = sigma.min(image.height() as f32);
+
+    // Box radii for three passes (Kovesi, "Fast almost-Gaussian filtering")
+    let box_radii = |sigma_axis: f32| -> [i64; 3] {
+        let pass_count = 3.0f32;
+        let lower_width = ((12.0 * sigma_axis * sigma_axis / pass_count + 1.0).sqrt()).floor() as i64;
+        let lower_width = if lower_width % 2 == 0 { lower_width - 1 } else { lower_width };
+        let upper_width = lower_width + 2;
+        let lower_passes =
+            ((12.0 * sigma_axis * sigma_axis - pass_count * (lower_width * lower_width) as f32 - 4.0 * pass_count * lower_width as f32 - 3.0 * pass_count)
+                / (-4.0 * lower_width as f32 - 4.0))
+                .round() as i64;
+        let mut radii = [0i64; 3];
+        for (i, radius) in radii.iter_mut().enumerate() {
+            let width = if (i as i64) < lower_passes { lower_width } else { upper_width };
+            *radius = (width - 1) / 2;
+        }
+        radii
+    };
+
+    let axis = |src: &Image, sigma_axis: f32, horizontal: bool| -> Image {
+        if sigma_axis <= MIN_SIGMA_PIXELS {
+            return src.clone();
+        }
+        if sigma_axis < BOX_BLUR_MIN_SIGMA_PIXELS {
+            let radius = (sigma_axis * KERNEL_RADIUS_SIGMAS).ceil() as i64;
+            let kernel: Vec<f32> = (-radius..=radius).map(|i| (-(i * i) as f32 / (2.0 * sigma_axis * sigma_axis)).exp()).collect();
+            let kernel_sum: f32 = kernel.iter().sum();
+            let kernel: Vec<f32> = kernel.iter().map(|v| v / kernel_sum).collect();
+            return convolve_1d(src, &kernel, radius, horizontal, tile);
+        }
+        let mut output = src.clone();
+        for radius in box_radii(sigma_axis) {
+            output = box_1d(&output, radius.max(0), horizontal, tile);
+        }
+        output
+    };
+
+    if sigma_x >= BOX_BLUR_MIN_SIGMA_PIXELS && sigma_y >= BOX_BLUR_MIN_SIGMA_PIXELS {
+        let radii_x = box_radii(sigma_x);
+        let radii_y = box_radii(sigma_y);
+        let mut output = image.clone();
+        for i in 0..3 {
+            output = box_1d(&box_1d(&output, radii_x[i].max(0), true, tile), radii_y[i].max(0), false, tile);
+        }
+        return output;
     }
 
-    // Box widths for three passes (Kovesi, "Fast almost-Gaussian filtering")
-    let pass_count = 3.0f32;
-    let lower_width = ((12.0 * sigma * sigma / pass_count + 1.0).sqrt()).floor() as i64;
-    let lower_width = if lower_width % 2 == 0 { lower_width - 1 } else { lower_width };
-    let upper_width = lower_width + 2;
-    let lower_passes = ((12.0 * sigma * sigma - pass_count * (lower_width * lower_width) as f32 - 4.0 * pass_count * lower_width as f32 - 3.0 * pass_count)
-        / (-4.0 * lower_width as f32 - 4.0))
-        .round() as i64;
-    let mut output = image.clone();
-    for i in 0..3 {
-        let radius = (if i < lower_passes { lower_width } else { upper_width } - 1) / 2;
-        output = box_1d(&box_1d(&output, radius.max(0), true, tile), radius.max(0), false, tile);
-    }
-
-    output
+    axis(&axis(image, sigma_x, true), sigma_y, false)
 }
 
 /// The default limits, raised to admit `src`, so a pass over an image made with raised limits
@@ -521,6 +549,16 @@ mod tests {
             assert_eq!((blurred.width(), blurred.height()), (w, 1), "sigma {sigma}");
             assert_ne!(blurred.data(), img.data(), "sigma {sigma} left the pixels unchanged");
         }
+    }
+
+    #[test]
+    fn gaussian_infinite_sigma_is_capped_to_image_size() {
+        let img = Image::gray(16, 16, |x, y| if (x / 4 + y / 4) % 2 == 0 { 1.0 } else { 0.0 });
+        let blurred = gaussian(&img, f32::INFINITY, false);
+        let capped = gaussian(&img, 16.0, false);
+
+        assert_ne!(blurred.data(), img.data(), "infinite sigma left the pixels unchanged");
+        assert_eq!(blurred.data(), capped.data(), "infinite sigma was not capped to the image size");
     }
 
     #[test]
