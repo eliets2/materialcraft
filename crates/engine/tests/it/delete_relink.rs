@@ -79,7 +79,6 @@ fn relink_preserves_multi_node_chain_connections_in_either_selection_order() {
 #[test]
 fn relink_chain_deleted_in_reverse_order_keeps_declared_source() {
     let mut s = new_session();
-    s.preview_size = Some(32);
     let chain_source = node(&mut s, "uniform");
     run(&mut s, "graph.node.param", json!({"id": chain_source, "param": "color", "value": [0.8, 0.4, 0.2, 1.0]}));
     let multi_input = node(&mut s, "blend");
