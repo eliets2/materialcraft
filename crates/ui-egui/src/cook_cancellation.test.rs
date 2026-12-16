@@ -45,6 +45,17 @@ fn ready_results_are_discarded_when_an_edit_is_pending() {
 }
 
 #[test]
+fn stale_cook_from_previous_document_is_discarded() {
+    let (mut app, tx, _) = waiting();
+    // Switching document changes document_id without advancing cook_epoch or dirty,
+    // so only a document check in drive can discard this result
+    app.session.document_id += 1;
+    tx.send(Ok(PreviewCook { cooked: Cooked { ms: 7.0, ..Default::default() }, ..Default::default() })).unwrap();
+    drive(&mut app, &egui::Context::default());
+    assert_eq!(app.session.cooked.ms, 123.0, "a cook from the previous document replaced the current preview");
+}
+
+#[test]
 fn cancelling_a_finished_worker_keeps_the_displayed_preview() {
     let (mut app, tx, flag) = waiting();
     tx.send(Ok(PreviewCook { cooked: Cooked { ms: 7.0, ..Default::default() }, ..Default::default() })).unwrap();
