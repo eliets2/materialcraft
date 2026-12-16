@@ -103,6 +103,7 @@ fn seed(session: &mut Session, parameters: &J) -> Result<J> {
 
 fn open(s: &mut Session, p: &J) -> Result<J> {
     let i = graph_index(s, p)?;
+    s.finish_edit();
     s.graph = i;
     s.open_material_preview();
     s.selection.clear();
@@ -234,7 +235,7 @@ fn exposed_set(s: &mut Session, p: &J) -> Result<J> {
     let v = p.get("value").ok_or_else(|| bad("graph.exposed.set", "`value` is required"))?;
     let cur = s.graph()?.exposed.iter().find(|e| e.id == id).map(|e| e.default.clone()).ok_or_else(|| bad("graph.exposed.set", format!("no input `{id}`")))?;
     let val = cur.coerce_json(v).ok_or_else(|| bad("graph.exposed.set", format!("`{id}` takes a {}", cur.type_name())))?;
-    s.edit_merged(&format!("exposed:{id}"), "Set input", |s| {
+    s.edit_merged(&format!("exposed:{}:{}:{id}", s.document_id, s.graph), "Set input", |s| {
         s.graph_mut()?.inputs.insert(id.clone(), val);
         Ok(J::Null)
     })
