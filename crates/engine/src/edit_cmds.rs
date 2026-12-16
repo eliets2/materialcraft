@@ -403,7 +403,8 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
             for replacement in &replacements {
                 let saved_selection = s.selection.clone();
                 s.selection.clear();
-                let valid = crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port).is_ok();
+                let valid =
+                    crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port).is_ok();
                 s.selection = saved_selection;
                 if !valid {
                     invalid = Some(replacement.clone());
@@ -414,8 +415,11 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
                 break;
             };
             replacements.retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
-            surviving_connections.retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
-            s.graph_mut()?.connections.retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
+            surviving_connections
+                .retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
+            s.graph_mut()?
+                .connections
+                .retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
         }
 
         let graph = s.graph_mut()?;
