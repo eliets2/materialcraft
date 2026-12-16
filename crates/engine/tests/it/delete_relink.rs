@@ -172,3 +172,30 @@ fn relink_keeps_higher_numbered_dynamic_input_with_gap() {
     run(&mut s, "edit.deleteRelink", json!({}));
     assert_eq!(s.graph().unwrap().input_of(NodeId(processor), "input2").unwrap().from, NodeId(image));
 }
+
+#[test]
+fn relink_revalidates_replacement_after_later_source_type_change() {
+    // The deleted dot is created before the deleted value processor, so its
+    // replacement is applied first. The surviving dot reaches
+    // blend.brightness as Float through the processor; replacing the
+    // processor then feeds the surviving dot from the image source,
+    // changing its output to image.
+    let mut s = new_session();
+    let deleted_dot = node(&mut s, "dot");
+    let processor = node(&mut s, "value_processor");
+    run(&mut s, "graph.node.value_input", json!({"id": processor, "name": "integer", "type": "Integer"}));
+    let surviving_dot = node(&mut s, "dot");
+    let source = node(&mut s, "uniform");
+    let blend = node(&mut s, "blend");
+    run(&mut s, "graph.node.value_input", json!({"id": blend, "name": "brightness", "type": "Float"}));
+    let output = node(&mut s, "output");
+    connect(&mut s, source, processor, "input0");
+    connect(&mut s, processor, surviving_dot, "input");
+    connect(&mut s, surviving_dot, deleted_dot, "input");
+    connect(&mut s, deleted_dot, blend, "brightness");
+    connect(&mut s, blend, output, "input");
+    run(&mut s, "graph.select", json!({"ids": [deleted_dot, processor]}));
+    run(&mut s, "edit.deleteRelink", json!({}));
+    assert_eq!(s.graph().unwrap().input_of(NodeId(surviving_dot), "input").unwrap().from, NodeId(source));
+    assert!(s.graph().unwrap().input_of(NodeId(blend), "brightness").is_none());
+}

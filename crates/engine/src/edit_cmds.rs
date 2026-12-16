@@ -337,6 +337,7 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
         }
         let mut surviving_connections: Vec<Connection> =
             s.graph()?.connections.iter().filter(|c| !id_set.contains(&c.from) && !id_set.contains(&c.to)).cloned().collect();
+        let mut replacements: Vec<Connection> = Vec::new();
 
         // Stage each replacement before validating it, so dynamic numbered
         // destination ports (recomputed from connections) survive: the
@@ -386,8 +387,35 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
                     g.connections.push(Connection { from: source, from_port: port.clone(), to: *to, to_port: to_port.clone() });
                 }
 
-                surviving_connections.push(Connection { from: source, from_port: port.clone(), to: *to, to_port: to_port.clone() });
+                let replacement = Connection { from: source, from_port: port.clone(), to: *to, to_port: to_port.clone() };
+                replacements.push(replacement.clone());
+                surviving_connections.push(replacement);
             }
+        }
+
+        // A later replacement can change a surviving source node's output
+        // type and invalidate an earlier accepted wire. Revalidate each
+        // replacement against the final staged graph and drop any that no
+        // longer pass, repeating until stable, before remove_nodes drops
+        // the deleted nodes (and with them dynamic destination ports).
+        loop {
+            let mut invalid: Option<Connection> = None;
+            for replacement in &replacements {
+                let saved_selection = s.selection.clone();
+                s.selection.clear();
+                let valid = crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port).is_ok();
+                s.selection = saved_selection;
+                if !valid {
+                    invalid = Some(replacement.clone());
+                    break;
+                }
+            }
+            let Some(invalid) = invalid else {
+                break;
+            };
+            replacements.retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
+            surviving_connections.retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
+            s.graph_mut()?.connections.retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
         }
 
         let graph = s.graph_mut()?;
