@@ -198,3 +198,25 @@ fn relink_revalidates_replacement_after_later_source_type_change() {
     assert_eq!(s.graph().unwrap().input_of(NodeId(surviving_dot), "input").unwrap().from, NodeId(source));
     assert!(s.graph().unwrap().input_of(NodeId(blend), "brightness").is_none());
 }
+
+#[test]
+fn relink_drops_replacement_when_deleted_processor_input_is_unconnected() {
+    // Deleted processor with unconnected input0 still types the surviving dot as Float
+    // during pre-deletion revalidation; after removal the dot's type is None so the
+    // replacement wire into blend.brightness must be dropped
+    let mut s = new_session();
+    let processor = node(&mut s, "value_processor");
+    run(&mut s, "graph.node.value_input", json!({"id": processor, "name": "integer", "type": "Integer"}));
+    let surviving_dot = node(&mut s, "dot");
+    let deleted_dot = node(&mut s, "dot");
+    let blend = node(&mut s, "blend");
+    run(&mut s, "graph.node.value_input", json!({"id": blend, "name": "brightness", "type": "Float"}));
+    let output = node(&mut s, "output");
+    connect(&mut s, processor, surviving_dot, "input");
+    connect(&mut s, surviving_dot, deleted_dot, "input");
+    connect(&mut s, deleted_dot, blend, "brightness");
+    connect(&mut s, blend, output, "input");
+    run(&mut s, "graph.select", json!({"ids": [deleted_dot, processor]}));
+    run(&mut s, "edit.deleteRelink", json!({}));
+    assert!(s.graph().unwrap().input_of(NodeId(blend), "brightness").is_none());
+}

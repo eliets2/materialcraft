@@ -274,6 +274,31 @@ fn would_create_cycle(connections: &[Connection], from: NodeId, to: NodeId) -> b
     false
 }
 
+fn replacement_type_valid(s: &Session, from: NodeId, from_port: &str, to: NodeId, to_port: &str) -> bool {
+    let Ok(graph) = s.graph() else {
+        return false;
+    };
+    let Ok(target) = graph.node(to) else {
+        return false;
+    };
+    let Ok(source_type) = materialcraft_nodes::output_port_value_type(graph, from, from_port) else {
+        return false;
+    };
+    let expected = target.input_values.get(to_port).copied().or_else(|| {
+        target
+            .instance
+            .as_ref()?
+            .inputs
+            .iter()
+            .find(|port| port.identifier == to_port)
+            .and_then(|port| materialcraft_core::ValueType::from_code(port.type_code))
+    });
+    match expected {
+        Some(expected) => source_type == Some(expected),
+        None => source_type.is_none() || matches!(target.def.as_str(), "output" | "dot"),
+    }
+}
+
 fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
     if s.annotation_selection.is_some() && p.get("ids").is_none() {
         return delete_annotation(s);
@@ -394,17 +419,21 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
         }
 
         // A later replacement can change a surviving source node's output
-        // type and invalidate an earlier accepted wire. Revalidate each
-        // replacement against the final staged graph and drop any that no
-        // longer pass, repeating until stable, before remove_nodes drops
-        // the deleted nodes (and with them dynamic destination ports).
+        // type and invalidate an earlier accepted wire. Remove the deleted
+        // nodes first so revalidation uses the graph without their
+        // connections, repeating until stable. Replacement wires are
+        // already staged between surviving nodes, so they keep dynamic
+        // destination ports available to the validator
+        s.graph_mut()?.remove_nodes(&ids);
+
         loop {
             let mut invalid: Option<Connection> = None;
             for replacement in &replacements {
                 let saved_selection = s.selection.clone();
                 s.selection.clear();
                 let valid =
-                    crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port).is_ok();
+                    crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port).is_ok()
+                    || replacement_type_valid(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port);
                 s.selection = saved_selection;
                 if !valid {
                     invalid = Some(replacement.clone());
@@ -422,8 +451,6 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
                 .retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
         }
 
-        let graph = s.graph_mut()?;
-        graph.remove_nodes(&ids);
         s.selection.retain(|i| !id_set.contains(i));
         Ok(json!({"deleted": ids.len()}))
     })
