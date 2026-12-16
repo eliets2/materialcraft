@@ -220,3 +220,37 @@ fn relink_drops_replacement_when_deleted_processor_input_is_unconnected() {
     run(&mut s, "edit.deleteRelink", json!({}));
     assert!(s.graph().unwrap().input_of(NodeId(blend), "brightness").is_none());
 }
+
+#[test]
+fn relink_retries_skipped_candidate_after_later_replacement_changes_dot_type() {
+    // The processor is created before the blend, so staging validates
+    // surviving_dot -> blend.brightness while surviving_dot still follows
+    // the blend's image output. Replacing the blend then feeds
+    // surviving_dot from the Float source, changing its output to Float.
+    let mut s = new_session();
+    let processor = node(&mut s, "value_processor");
+    run(&mut s, "graph.node.value_input", json!({"id": processor, "name": "integer", "type": "Integer"}));
+    let image_node = node(&mut s, "blend");
+    let surviving_dot = node(&mut s, "dot");
+    let float_source = node(&mut s, "input_value");
+    let blend = node(&mut s, "blend");
+    run(&mut s, "graph.node.value_input", json!({"id": blend, "name": "brightness", "type": "Float"}));
+    let output = node(&mut s, "output");
+    // The Float source is wired into the blend's foreground directly, as
+    // graph.connect would reject a Float into an image input.
+    let float_port = s.output_ports(NodeId(float_source)).into_iter().next().unwrap();
+    s.graph_mut().unwrap().connections.push(materialcraft_engine::core::Connection {
+        from: NodeId(float_source),
+        from_port: float_port,
+        to: NodeId(image_node),
+        to_port: "foreground".into(),
+    });
+    connect(&mut s, image_node, surviving_dot, "input");
+    connect(&mut s, surviving_dot, processor, "input0");
+    connect(&mut s, processor, blend, "brightness");
+    connect(&mut s, blend, output, "input");
+    run(&mut s, "graph.select", json!({"ids": [processor, image_node]}));
+    run(&mut s, "edit.deleteRelink", json!({}));
+    assert_eq!(s.graph().unwrap().input_of(NodeId(surviving_dot), "input").map(|c| c.from), Some(NodeId(float_source)));
+    assert_eq!(s.graph().unwrap().input_of(NodeId(blend), "brightness").map(|c| c.from), Some(NodeId(surviving_dot)));
+}

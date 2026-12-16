@@ -370,51 +370,79 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
         // surviving source first, keeping the slot visible to the validator.
         // Normal endpoint and type checks still run via validate_connection;
         // invalid replacements are reverted and skipped.
+        // A replacement into a surviving dot can change that dot's output
+        // type, so candidates skipped earlier in NodeId order are retried
+        // until a pass makes no progress.
+        let mut staged: std::collections::BTreeSet<(NodeId, NodeId, String)> = std::collections::BTreeSet::new();
+        loop {
+            let mut progress = false;
+            for from in outs.keys() {
+                for (to, to_port) in &outs[from] {
+                    if id_set.contains(to) {
+                        continue;
+                    }
+                    if staged.contains(&(*from, *to, to_port.clone())) {
+                        continue;
+                    }
+                    let Some((source, port)) = resolved.get(from).cloned().flatten() else {
+                        continue;
+                    };
+                    if would_create_cycle(&surviving_connections, source, *to) {
+                        continue;
+                    }
+
+                    let wire_idx = {
+                        let g = s.graph()?;
+                        g.connections.iter().position(|c| id_set.contains(&c.from) && c.to == *to && c.to_port == *to_port)
+                    };
+
+                    let graph_len = s.graph().map(|g| g.connections.len()).unwrap_or(0);
+                    let in_place = wire_idx.filter(|idx| *idx < graph_len);
+
+                    let saved_selection = s.selection.clone();
+                    s.selection.clear();
+                    let valid = crate::connection_commands::validate_connection(s, source, &port, *to, to_port).is_ok();
+                    s.selection = saved_selection;
+
+                    if !valid {
+                        continue;
+                    }
+
+                    // Apply the replacement only after validation has used the
+                    // pre-deletion destination port.
+                    if let Some(idx) = in_place {
+                        let g = s.graph_mut()?;
+                        if let Some(connection) = g.connections.get_mut(idx) {
+                            connection.from = source;
+                            connection.from_port = port.clone();
+                        }
+                    } else {
+                        let g = s.graph_mut()?;
+                        g.connections.push(Connection { from: source, from_port: port.clone(), to: *to, to_port: to_port.clone() });
+                    }
+
+                    let replacement = Connection { from: source, from_port: port.clone(), to: *to, to_port: to_port.clone() };
+                    replacements.push(replacement.clone());
+                    surviving_connections.push(replacement);
+                    staged.insert((*from, *to, to_port.clone()));
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+
+        let mut skipped: Vec<Connection> = Vec::new();
         for from in outs.keys() {
             for (to, to_port) in &outs[from] {
-                if id_set.contains(to) {
+                if id_set.contains(to) || staged.contains(&(*from, *to, to_port.clone())) {
                     continue;
                 }
                 let Some((source, port)) = resolved.get(from).cloned().flatten() else {
                     continue;
                 };
-                if would_create_cycle(&surviving_connections, source, *to) {
-                    continue;
-                }
-
-                let wire_idx = {
-                    let g = s.graph()?;
-                    g.connections.iter().position(|c| id_set.contains(&c.from) && c.to == *to && c.to_port == *to_port)
-                };
-
-                let graph_len = s.graph().map(|g| g.connections.len()).unwrap_or(0);
-                let in_place = wire_idx.filter(|idx| *idx < graph_len);
-
-                let saved_selection = s.selection.clone();
-                s.selection.clear();
-                let valid = crate::connection_commands::validate_connection(s, source, &port, *to, to_port).is_ok();
-                s.selection = saved_selection;
-
-                if !valid {
-                    continue;
-                }
-
-                // Apply the replacement only after validation has used the
-                // pre-deletion destination port.
-                if let Some(idx) = in_place {
-                    let g = s.graph_mut()?;
-                    if let Some(connection) = g.connections.get_mut(idx) {
-                        connection.from = source;
-                        connection.from_port = port.clone();
-                    }
-                } else {
-                    let g = s.graph_mut()?;
-                    g.connections.push(Connection { from: source, from_port: port.clone(), to: *to, to_port: to_port.clone() });
-                }
-
-                let replacement = Connection { from: source, from_port: port.clone(), to: *to, to_port: to_port.clone() };
-                replacements.push(replacement.clone());
-                surviving_connections.push(replacement);
+                skipped.push(Connection { from: source, from_port: port, to: *to, to_port: to_port.clone() });
             }
         }
 
@@ -427,28 +455,67 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
         s.graph_mut()?.remove_nodes(&ids);
 
         loop {
-            let mut invalid: Option<Connection> = None;
-            for replacement in &replacements {
+            loop {
+                let mut invalid: Option<Connection> = None;
+                for replacement in &replacements {
+                    let saved_selection = s.selection.clone();
+                    s.selection.clear();
+                    let valid = crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port)
+                        .is_ok()
+                        || replacement_type_valid(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port);
+                    s.selection = saved_selection;
+                    if !valid {
+                        invalid = Some(replacement.clone());
+                        break;
+                    }
+                }
+                let Some(invalid) = invalid else {
+                    break;
+                };
+                replacements.retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
+                surviving_connections
+                    .retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
+                s.graph_mut()?
+                    .connections
+                    .retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
+            }
+
+            if skipped.is_empty() {
+                break;
+            }
+
+            // A candidate skipped during staging can become valid after
+            // the deleted nodes are removed or a dropped replacement
+            // changes a surviving dot's output type. Retry the remaining
+            // candidates against the final graph; candidates added here
+            // are revalidated by the loop above and are not retried again
+            // if dropped.
+            let mut added = false;
+            let mut remaining: Vec<Connection> = Vec::new();
+            for candidate in skipped.drain(..) {
+                let current_connections = s.graph()?.connections.clone();
+                if would_create_cycle(&current_connections, candidate.from, candidate.to) {
+                    remaining.push(candidate);
+                    continue;
+                }
                 let saved_selection = s.selection.clone();
                 s.selection.clear();
-                let valid = crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port)
-                    .is_ok()
-                    || replacement_type_valid(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port);
+                let valid = crate::connection_commands::validate_connection(s, candidate.from, &candidate.from_port, candidate.to, &candidate.to_port).is_ok()
+                    || replacement_type_valid(s, candidate.from, &candidate.from_port, candidate.to, &candidate.to_port);
                 s.selection = saved_selection;
                 if !valid {
-                    invalid = Some(replacement.clone());
-                    break;
+                    remaining.push(candidate);
+                    continue;
                 }
+                s.graph_mut()?.connections.push(candidate.clone());
+                replacements.push(candidate.clone());
+                surviving_connections.push(candidate);
+                added = true;
             }
-            let Some(invalid) = invalid else {
+            skipped = remaining;
+            if !added {
                 break;
-            };
-            replacements.retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
-            surviving_connections
-                .retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
-            s.graph_mut()?
-                .connections
-                .retain(|c| !(c.from == invalid.from && c.from_port == invalid.from_port && c.to == invalid.to && c.to_port == invalid.to_port));
+            }
         }
 
         s.selection.retain(|i| !id_set.contains(i));
