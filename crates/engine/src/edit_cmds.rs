@@ -431,8 +431,8 @@ fn delete_relink(s: &mut Session, p: &J) -> Result<J> {
             for replacement in &replacements {
                 let saved_selection = s.selection.clone();
                 s.selection.clear();
-                let valid =
-                    crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port).is_ok()
+                let valid = crate::connection_commands::validate_connection(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port)
+                    .is_ok()
                     || replacement_type_valid(s, replacement.from, &replacement.from_port, replacement.to, &replacement.to_port);
                 s.selection = saved_selection;
                 if !valid {
