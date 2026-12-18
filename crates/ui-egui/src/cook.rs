@@ -503,7 +503,7 @@ fn start(app: &mut MaterialCraftApp, ctx: &egui::Context) {
             });
             app.cooker.rx = Some(rx);
             app.cooker.epoch = epoch;
-            app.cooker.document = s.document_id;
+            app.cooker.document = session.document_id;
             app.cooker.cancel = Some(flag);
             app.cooker.started = Some(now);
         }
