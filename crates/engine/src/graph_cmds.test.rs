@@ -32,10 +32,22 @@ mod delete_tests {
         run(&mut s, "graph.duplicate", json!({}));
         let second = s.graph;
         run(&mut s, "graph.open", json!({"graph": first}));
+        let input = |s: &crate::Session, graph: usize| s.pkg.graphs[graph].inputs.get("amount").cloned();
+        let before_first = input(&s, first);
+        let before_second = input(&s, second);
         let base = s.history().len();
         run(&mut s, "graph.exposed.set", json!({"id": "amount", "value": 0.25}));
         run(&mut s, "graph.open", json!({"graph": second}));
         run(&mut s, "graph.exposed.set", json!({"id": "amount", "value": 0.75}));
         assert_eq!(s.history().len(), base + 2, "setting the same input on another graph merged into the previous undo entry");
+        let edited_first = input(&s, first);
+        assert_ne!(edited_first, before_first);
+        assert_ne!(input(&s, second), before_second);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(input(&s, first), edited_first, "undo in the second graph rewrote the first");
+        assert_eq!(input(&s, second), before_second);
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(input(&s, first), before_first);
+        assert_eq!(input(&s, second), before_second);
     }
 }
