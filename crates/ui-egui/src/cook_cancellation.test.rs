@@ -14,6 +14,7 @@ fn waiting() -> (MaterialCraftApp, mpsc::Sender<Result<PreviewCook, String>>, Ar
     let flag = Arc::new(AtomicBool::new(false));
     app.cooker.rx = Some(rx);
     app.cooker.epoch = app.session.cook_epoch;
+    app.cooker.document = app.session.document_id;
     app.cooker.cancel = Some(flag.clone());
     (app, tx, flag)
 }
@@ -47,10 +48,11 @@ fn ready_results_are_discarded_when_an_edit_is_pending() {
 #[test]
 fn stale_cook_from_previous_document_is_discarded() {
     let (mut app, tx, _) = waiting();
-    // Switching document changes document_id without advancing cook_epoch or dirty,
-    // so only a document check in drive can discard this result
+    // Isolate the document check by keeping the graph, epoch and dirty flag
+    // unchanged. A normal package switch also advances the epoch.
     app.session.document_id += 1;
-    tx.send(Ok(PreviewCook { cooked: Cooked { ms: 7.0, ..Default::default() }, ..Default::default() })).unwrap();
+    let graph = app.session.graph;
+    tx.send(Ok(PreviewCook { graph, cooked: Cooked { ms: 7.0, ..Default::default() }, ..Default::default() })).unwrap();
     drive(&mut app, &egui::Context::default());
     assert_eq!(app.session.cooked.ms, 123.0, "a cook from the previous document replaced the current preview");
 }
@@ -103,6 +105,7 @@ fn cancelled_preview_is_unavailable_for_parameter_capture_until_recooked() {
     let (sender, receiver) = mpsc::channel();
     app.cooker.rx = Some(receiver);
     app.cooker.epoch = app.session.cook_epoch;
+    app.cooker.document = app.session.document_id;
     app.session.dirty = false;
     cancel(&mut app);
     drop(sender);
@@ -171,6 +174,7 @@ fn finished_pictures_show_before_siblings_and_stale_pictures_never_replace_the_p
     let mut app = MaterialCraftApp::headless(session, crate::UiState::default());
     let _worker = app.cooker.hold_worker();
     app.cooker.epoch = app.session.cook_epoch;
+    app.cooker.document = app.session.document_id;
     app.session.dirty = false;
     let (send, incoming) = mpsc::channel();
     app.cooker.progress = Some(crate::cook_progress::CookProgress {
